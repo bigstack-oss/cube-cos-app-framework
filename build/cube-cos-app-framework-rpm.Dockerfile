@@ -1,7 +1,7 @@
 FROM fedora:35
 
 RUN dnf install -y ca-certificates wget
-ENV GOLANG_VERSION=1.26.5
+ENV GOLANG_VERSION=1.26.11
 ENV GOTOOLCHAIN=local
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN rm -rf /usr/local/go
