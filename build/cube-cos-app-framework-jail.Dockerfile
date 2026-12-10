@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine3.23
+FROM golang:1.26.11-alpine3.23
 ENV USER=jenkins UID=1000 GID=1000
 RUN apk add --no-cache bash git openssh go-task zip github-cli
 RUN addgroup -g ${GID} ${USER}
