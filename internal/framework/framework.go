@@ -466,12 +466,12 @@ func (h *Helper) CreateKubernetesResources() error {
 		return err
 	}
 
-	err = h.createRegistryServiceAccount()
+	registryPassword, err := h.createRegistryDetailsSecret()
 	if err != nil {
 		return err
 	}
 
-	err = h.createRegistryDetailsSecret()
+	err = h.createRegistryServiceAccount(registryPassword)
 	if err != nil {
 		return err
 	}

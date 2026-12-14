@@ -1,8 +1,11 @@
 package framework
 
 import (
+	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +13,7 @@ import (
 	"github.com/bigstack-oss/bigstack-dependency-go/pkg/harbor"
 	"github.com/bigstack-oss/bigstack-dependency-go/pkg/wait"
 	"github.com/bigstack-oss/cube-cos-app-framework/internal/configs"
+	"github.com/goharbor/go-client/pkg/sdk/v2.0/models"
 	log "go-micro.dev/v5/logger"
 )
 
@@ -77,7 +81,7 @@ func (h *Helper) createRegistryProject() error {
 	return nil
 }
 
-func (h *Helper) createRegistryServiceAccount() error {
+func (h *Helper) createRegistryServiceAccount(password string) error {
 	h.setVipToPrimaryDnsServer()
 	defer h.restoreOriginalDnsList()
 
@@ -96,13 +100,13 @@ func (h *Helper) createRegistryServiceAccount() error {
 		return err
 	}
 
-	_, err = cli.CreateUser("appctl", h.Spec.Openstack.Auth.Password, "appctl@registry.local")
+	_, err = cli.CreateUser("appctl", password, "appctl@registry.local")
 	if err != nil {
 		if strings.Contains(err.Error(), "createUserConflict") {
 			return nil
 		}
 
-		log.Errorf("harbor: failed to create user for registry(%s)", err.Error())
+		log.Errorf("harbor: failed to create user for registry(%s)", harborErrorMessage(err))
 		return err
 	}
 
@@ -138,4 +142,51 @@ func (h *Helper) getCubeAppsAccess() configs.ExtensionRepo {
 	}
 
 	return configs.ExtensionRepo{}
+}
+
+var (
+	harborPasswordPolicy     = []string{"ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789"}
+	registryPasswordAlphabet = strings.Join(harborPasswordPolicy, "")
+)
+
+// newRegistryPassword draws 24 characters until they meet Harbor's policy:
+// 8-128 characters with an uppercase letter, a lowercase letter and a digit.
+func newRegistryPassword() (string, error) {
+	for {
+		password := make([]byte, 24)
+		for i := range password {
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(registryPasswordAlphabet))))
+			if err != nil {
+				return "", err
+			}
+			password[i] = registryPasswordAlphabet[n.Int64()]
+		}
+		if meetsHarborPasswordPolicy(string(password)) {
+			return string(password), nil
+		}
+	}
+}
+
+func meetsHarborPasswordPolicy(password string) bool {
+	for _, class := range harborPasswordPolicy {
+		if !strings.ContainsAny(password, class) {
+			return false
+		}
+	}
+	return true
+}
+
+// harborErrorMessage reads the messages out of a Harbor error response, whose
+// Error() prints only pointers to them.
+func harborErrorMessage(err error) string {
+	var response interface{ GetPayload() *models.Errors }
+	if !errors.As(err, &response) || response.GetPayload() == nil {
+		return err.Error()
+	}
+
+	messages := make([]string, 0, len(response.GetPayload().Errors))
+	for _, e := range response.GetPayload().Errors {
+		messages = append(messages, e.Code+": "+e.Message)
+	}
+	return strings.Join(messages, "; ")
 }

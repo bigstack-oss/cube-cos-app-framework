@@ -611,13 +611,26 @@ func areAllCrdsActive(crds apiextensionsv1.CustomResourceDefinitionList, neededC
 	return matchCount == len(neededCrds)
 }
 
-func (h *Helper) createRegistryDetailsSecret() error {
+func (h *Helper) createRegistryDetailsSecret() (string, error) {
 	err := h.initKubernetesClient()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	h.Kubernetes.SetSecretClient("harbor")
+	existing, err := h.Kubernetes.GetSecret("registry-details")
+	if err == nil {
+		return string(existing.Data["registryServicePassword"]), nil
+	}
+	if !kubeErr.IsNotFound(err) {
+		return "", err
+	}
+
+	password, err := newRegistryPassword()
+	if err != nil {
+		return "", err
+	}
+
 	_, err = h.Kubernetes.CreateSecret(&corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "registry-details",
@@ -628,17 +641,13 @@ func (h *Helper) createRegistryDetailsSecret() error {
 			"registryUrl":              []byte(h.Spec.Framework.Name + "." + h.getInternalRegistryDomainName()),
 			"registryExtensionProject": []byte("extensions"),
 			"registryServiceAccount":   []byte("appctl"),
-			"registryServicePassword":  []byte(h.Spec.Openstack.Auth.Password),
+			"registryServicePassword":  []byte(password),
 		},
 	})
-	if err == nil {
-		log.Info("kubernetes: registry details secret is created successfully")
-		return nil
+	if err != nil {
+		return "", err
 	}
 
-	if !kubeErr.IsAlreadyExists(err) {
-		return err
-	}
-
-	return nil
+	log.Info("kubernetes: registry details secret is created successfully")
+	return password, nil
 }

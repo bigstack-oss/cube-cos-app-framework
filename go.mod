@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/bigstack-oss/bigstack-dependency-go v0.0.0-20260331100612-0694552a0aef
+	github.com/goharbor/go-client v0.213.1
 	github.com/gophercloud/gophercloud/v2 v2.16.0
 	github.com/pkg/errors v0.9.1
 	github.com/spf13/cobra v1.10.2
@@ -65,7 +66,6 @@ require (
 	github.com/go-openapi/validate v0.20.3 // indirect
 	github.com/go-resty/resty/v2 v2.16.3 // indirect
 	github.com/gobwas/glob v0.2.3 // indirect
-	github.com/goharbor/go-client v0.213.1 // indirect
 	github.com/golang/snappy v0.0.4 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/gnostic-models v0.7.0 // indirect
