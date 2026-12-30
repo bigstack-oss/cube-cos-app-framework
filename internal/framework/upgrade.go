@@ -402,7 +402,13 @@ func (h *Helper) pendingAddons(clusterId string) (string, error) {
 
 	waiting := []string{}
 	for _, job := range jobs.Items {
-		if strings.HasPrefix(job.Labels["helmcharts.helm.cattle.io/chart"], "rke2-") && !isJobComplete(job) {
+		chart := job.Labels["helmcharts.helm.cattle.io/chart"]
+		// RKE2 v1.35.11 installs this chart over and over, so its job is never done for
+		// long. It holds RuntimeClasses only and runs nothing.
+		if chart == "rke2-runtimeclasses" {
+			continue
+		}
+		if strings.HasPrefix(chart, "rke2-") && !isJobComplete(job) {
 			waiting = append(waiting, "job "+job.Name)
 		}
 	}

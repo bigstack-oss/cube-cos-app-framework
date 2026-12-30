@@ -108,6 +108,7 @@ func (f *fakeRancher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			complete = "False"
 		}
 		fmt.Fprintf(w, `{"items":[{"metadata":{"name":"helm-install-rke2-coredns","labels":{"helmcharts.helm.cattle.io/chart":"rke2-coredns"}},"status":{"conditions":[{"type":"Complete","status":%q}]}},
+			{"metadata":{"name":"helm-install-rke2-runtimeclasses","labels":{"helmcharts.helm.cattle.io/chart":"rke2-runtimeclasses"}}},
 			{"metadata":{"name":"somebody-elses"}}]}`, complete)
 
 	case r.URL.Path == "/v1-rke2-release/releases":
