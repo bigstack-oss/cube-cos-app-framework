@@ -46,6 +46,11 @@ func (f *fakeRancher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
 			return
 		}
+		// the API server answers in JSON, never in the patch's own media type
+		if r.Header.Get("Accept") != "application/json" {
+			http.Error(w, "not acceptable", http.StatusNotAcceptable)
+			return
+		}
 		body := downstreamCluster{}
 		json.NewDecoder(r.Body).Decode(&body)
 		if v := body.Spec.KubernetesVersion; v != "" {

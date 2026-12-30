@@ -389,6 +389,8 @@ func (h *Helper) patchDownstreamCluster(name string, spec map[string]any) error 
 	resp, err := h.Rancher.Http.R().
 		SetHeaders(rancher.GenAuthHeaders(h.Spec.Rancher.Token)).
 		SetHeader("Content-Type", "application/merge-patch+json").
+		// resty repeats the content type as Accept when none is set, which Rancher answers with 406
+		SetHeader("Accept", "application/json").
 		SetBody(body).
 		Patch(h.Spec.Rancher.Url + provisioningClusters + name)
 	if err != nil {
