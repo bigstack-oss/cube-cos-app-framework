@@ -524,11 +524,33 @@ func isPodReady(pod *corev1.Pod, completedJobs map[string]bool) bool {
 		return true
 	}
 
+	if isEndedHelmOperation(pod) {
+		return true
+	}
+
 	if pod.Status.Phase == corev1.PodRunning {
 		for _, condition := range pod.Status.Conditions {
 			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
 				return true
 			}
+		}
+	}
+
+	return false
+}
+
+// isEndedHelmOperation tells whether pod ran one of Rancher's Helm commands that has ended.
+// Rancher stops the pod's kubectl proxy only after a command that succeeded, so the pod of a
+// failed one stays Running and never gets ready. Rancher retries the command in a new pod, and
+// what it installs has pods of its own to wait for.
+func isEndedHelmOperation(pod *corev1.Pod) bool {
+	if pod.Namespace != "cattle-system" || !strings.HasPrefix(pod.Name, "helm-operation-") {
+		return false
+	}
+
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.Name == "helm" {
+			return container.State.Terminated != nil
 		}
 	}
 
