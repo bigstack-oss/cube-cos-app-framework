@@ -14,6 +14,9 @@ import (
 	"github.com/bigstack-oss/bigstack-dependency-go/pkg/rancher"
 	"github.com/bigstack-oss/cube-cos-app-framework/internal/definition/base"
 	log "go-micro.dev/v5/logger"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -29,6 +32,10 @@ var (
 	// keeps it NotReady for 7 to 10 minutes.
 	upgradeBaseTimeout = 30 * time.Minute
 	upgradeNodeTimeout = 15 * time.Minute
+
+	// RKE2 starts to renew its add-ons some seconds after a node reports the new version,
+	// so nothing may be pending for this many polls in a row.
+	upgradeSettledPolls = 3
 
 	// release candidates (v1.36.7-rc1+rke2r1) do not match
 	rke2VersionFormat = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)\+rke2r(\d+)$`)
@@ -301,6 +308,7 @@ func (h *Helper) snapshotEtcd(name string, generation int) error {
 func (h *Helper) waitKubernetesOn(name string, version rke2Version, nodes int) error {
 	timeout := upgradeBaseTimeout + time.Duration(nodes)*upgradeNodeTimeout
 	last := ""
+	settled := 0
 	return pollUntil(timeout, func() (string, error) {
 		pending := ""
 		cluster, err := h.getDownstreamCluster(name)
@@ -318,7 +326,15 @@ func (h *Helper) waitKubernetesOn(name string, version rke2Version, nodes int) e
 			log.Infof("upgrade: waiting for %s on %s: %s", name, version.raw, pending)
 		}
 		last = pending
-		return pending, nil
+		if pending != "" {
+			settled = 0
+			return pending, nil
+		}
+		settled++
+		if settled < upgradeSettledPolls {
+			return "checking that it stays settled", nil
+		}
+		return "", nil
 	})
 }
 
@@ -360,7 +376,82 @@ func (h *Helper) pendingUpgrade(cluster *downstreamCluster, version rke2Version)
 		return "Rancher does not report the cluster Ready and Updated", nil
 	}
 
+	return h.pendingAddons(cluster.Status.ClusterName)
+}
+
+// pendingAddons names the RKE2 add-ons (CNI, DNS, ingress and so on) that are still being
+// renewed. Rancher reports the cluster Ready without looking at them, and the cluster has
+// no working DNS or ingress until they are done.
+func (h *Helper) pendingAddons(clusterId string) (string, error) {
+	kubeSystem := func(group, resource string) string {
+		return fmt.Sprintf("/k8s/clusters/%s/apis/%s/v1/namespaces/kube-system/%s", clusterId, group, resource)
+	}
+	jobs, deployments, daemonSets := batchv1.JobList{}, appsv1.DeploymentList{}, appsv1.DaemonSetList{}
+	err := h.getFromRancher(kubeSystem("batch", "jobs"), &jobs)
+	if err != nil {
+		return "", err
+	}
+	err = h.getFromRancher(kubeSystem("apps", "deployments"), &deployments)
+	if err != nil {
+		return "", err
+	}
+	err = h.getFromRancher(kubeSystem("apps", "daemonsets"), &daemonSets)
+	if err != nil {
+		return "", err
+	}
+
+	waiting := []string{}
+	for _, job := range jobs.Items {
+		if strings.HasPrefix(job.Labels["helmcharts.helm.cattle.io/chart"], "rke2-") && !isJobComplete(job) {
+			waiting = append(waiting, "job "+job.Name)
+		}
+	}
+	for _, deployment := range deployments.Items {
+		if isRke2Addon(deployment.Annotations) && !isDeploymentRolledOut(deployment) {
+			waiting = append(waiting, "deployment "+deployment.Name)
+		}
+	}
+	for _, daemonSet := range daemonSets.Items {
+		if isRke2Addon(daemonSet.Annotations) && !isDaemonSetRolledOut(daemonSet) {
+			waiting = append(waiting, "daemonset "+daemonSet.Name)
+		}
+	}
+	if len(waiting) > 0 {
+		return "RKE2 add-ons: " + strings.Join(waiting, ", "), nil
+	}
+
 	return "", nil
+}
+
+// isRke2Addon leaves out what else runs in kube-system, the CSI drivers for example.
+func isRke2Addon(annotations map[string]string) bool {
+	return strings.HasPrefix(annotations["meta.helm.sh/release-name"], "rke2-")
+}
+
+func isJobComplete(job batchv1.Job) bool {
+	return slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
+		return c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue
+	})
+}
+
+// isDeploymentRolledOut accepts a replica that cannot be placed as long as the deployment
+// is Available: cilium-operator wants two nodes and stays at 1 of 2 on a single one.
+func isDeploymentRolledOut(d appsv1.Deployment) bool {
+	if d.Status.ObservedGeneration < d.Generation || d.Status.Replicas > d.Status.UpdatedReplicas {
+		return false
+	}
+	if d.Spec.Replicas != nil && d.Status.UpdatedReplicas < *d.Spec.Replicas {
+		return false
+	}
+	return slices.ContainsFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool {
+		return c.Type == appsv1.DeploymentAvailable && c.Status == corev1.ConditionTrue
+	})
+}
+
+func isDaemonSetRolledOut(d appsv1.DaemonSet) bool {
+	return d.Status.ObservedGeneration >= d.Generation &&
+		d.Status.UpdatedNumberScheduled >= d.Status.DesiredNumberScheduled &&
+		d.Status.NumberAvailable >= d.Status.DesiredNumberScheduled
 }
 
 func (h *Helper) getDownstreamCluster(name string) (*downstreamCluster, error) {

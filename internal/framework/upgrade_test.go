@@ -17,6 +17,7 @@ import (
 	"github.com/bigstack-oss/bigstack-dependency-go/pkg/rancher"
 	"github.com/bigstack-oss/cube-cos-app-framework/internal/configs"
 	"github.com/bigstack-oss/cube-cos-app-framework/internal/definition/base"
+	appsv1 "k8s.io/api/apps/v1"
 )
 
 // fakeRancher serves the Rancher and registry calls of an upgrade for one cluster.
@@ -32,6 +33,9 @@ type fakeRancher struct {
 	lag        int    // status reads before the nodes follow the spec
 	ingress    string // machineGlobalConfig's ingress-controller, as JSON
 	changeTo   string // somebody else sets this version once the upgrade is under way
+
+	addonStart int // add-on reads after the nodes are done before RKE2 starts renewing
+	addonLag   int // add-on reads the renewal then takes
 
 	patches []string
 }
@@ -84,6 +88,27 @@ func (f *fakeRancher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			nodes = append(nodes, fmt.Sprintf(`{"hostname":"n%d","state":"active","info":{"kubernetes":{"kubeletVersion":%q}}}`, i, kubelet))
 		}
 		fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(nodes, ","))
+
+	case strings.HasPrefix(r.URL.Path, "/k8s/clusters/c-m-1/apis/"):
+		renewing := false
+		if strings.HasSuffix(r.URL.Path, "/jobs") && f.addonStart+f.addonLag > 0 {
+			if f.addonStart > 0 {
+				f.addonStart--
+			} else {
+				f.addonLag--
+				renewing = true
+			}
+		}
+		if !strings.HasSuffix(r.URL.Path, "/jobs") {
+			fmt.Fprint(w, `{"items":[]}`)
+			return
+		}
+		complete := "True"
+		if renewing {
+			complete = "False"
+		}
+		fmt.Fprintf(w, `{"items":[{"metadata":{"name":"helm-install-rke2-coredns","labels":{"helmcharts.helm.cattle.io/chart":"rke2-coredns"}},"status":{"conditions":[{"type":"Complete","status":%q}]}},
+			{"metadata":{"name":"somebody-elses"}}]}`, complete)
 
 	case r.URL.Path == "/v1-rke2-release/releases":
 		data := []string{}
@@ -173,6 +198,13 @@ func TestUpgradeKubernetes(t *testing.T) {
 		{"v1.37 with both ingress controllers",
 			fakeRancher{version: "v1.36.7+rke2r1", kubelets: on("v1.36.7+rke2r1"), tags: both("v1.37.3-rke2r1"), ingress: `["ingress-nginx","traefik"]`},
 			"snapshot 1,v1.37.3+rke2r1", ""},
+		{"add-ons renewed after the nodes are done",
+			// the first read is the check before the upgrade
+			fakeRancher{version: "v1.32.4+rke2r1", kubelets: on("v1.32.4+rke2r1"), tags: both("v1.33.13-rke2r2"), addonStart: 3, addonLag: 4},
+			"snapshot 1,v1.33.13+rke2r2", ""},
+		{"no next minor while add-ons are still renewed",
+			fakeRancher{version: "v1.33.13+rke2r2", kubelets: on("v1.33.13+rke2r2"), tags: both("v1.34.13-rke2r1"), addonLag: 4},
+			"", ""},
 		{"not an appctl framework",
 			fakeRancher{version: "v1.32.4+rke2r1", kubelets: on("v1.32.4+rke2r1"), managedBy: "somebody"},
 			"", "not a framework created by appctl"},
@@ -199,6 +231,63 @@ func TestUpgradeKubernetes(t *testing.T) {
 			if tt.wantErr == "" && tt.fake.lag >= 0 {
 				t.Fatal("returned before the nodes followed the spec")
 			}
+			if left := tt.fake.addonStart + tt.fake.addonLag; tt.wantErr == "" && left > 0 {
+				t.Fatalf("returned with %d add-on reads left", left)
+			}
 		})
+	}
+}
+
+func TestAddonRolledOut(t *testing.T) {
+	deployments := []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{"rolled out", `{"observedGeneration":2,"replicas":2,"updatedReplicas":2,"conditions":[{"type":"Available","status":"True"}]}`, true},
+		{"one replica has no node", `{"observedGeneration":2,"replicas":2,"updatedReplicas":2,"unavailableReplicas":1,"conditions":[{"type":"Available","status":"True"}]}`, true},
+		{"the old replica holds the host port", `{"observedGeneration":2,"replicas":3,"updatedReplicas":2,"conditions":[{"type":"Available","status":"True"}]}`, false},
+		{"new replicas not made yet", `{"observedGeneration":2,"replicas":1,"updatedReplicas":1,"conditions":[{"type":"Available","status":"True"}]}`, false},
+		{"not available", `{"observedGeneration":2,"replicas":2,"updatedReplicas":2,"conditions":[{"type":"Available","status":"False"}]}`, false},
+		{"change not taken up", `{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"conditions":[{"type":"Available","status":"True"}]}`, false},
+	}
+	for _, tt := range deployments {
+		t.Run("deployment "+tt.name, func(t *testing.T) {
+			d := appsv1.Deployment{}
+			err := json.Unmarshal([]byte(`{"metadata":{"generation":2},"spec":{"replicas":2},"status":`+tt.status+`}`), &d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := isDeploymentRolledOut(d); got != tt.want {
+				t.Fatalf("rolled out = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	daemonSets := []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{"rolled out", `{"observedGeneration":2,"desiredNumberScheduled":4,"updatedNumberScheduled":4,"numberAvailable":4}`, true},
+		{"one node to go", `{"observedGeneration":2,"desiredNumberScheduled":4,"updatedNumberScheduled":3,"numberAvailable":4}`, false},
+		{"one pod down", `{"observedGeneration":2,"desiredNumberScheduled":4,"updatedNumberScheduled":4,"numberAvailable":3}`, false},
+		{"change not taken up", `{"observedGeneration":1,"desiredNumberScheduled":4,"updatedNumberScheduled":4,"numberAvailable":4}`, false},
+	}
+	for _, tt := range daemonSets {
+		t.Run("daemonset "+tt.name, func(t *testing.T) {
+			d := appsv1.DaemonSet{}
+			err := json.Unmarshal([]byte(`{"metadata":{"generation":2},"status":`+tt.status+`}`), &d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := isDaemonSetRolledOut(d); got != tt.want {
+				t.Fatalf("rolled out = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	if !isRke2Addon(map[string]string{"meta.helm.sh/release-name": "rke2-cilium"}) || isRke2Addon(map[string]string{"meta.helm.sh/release-name": "cinder-csi"}) || isRke2Addon(nil) {
+		t.Fatal("only rke2- releases are RKE2 add-ons")
 	}
 }
