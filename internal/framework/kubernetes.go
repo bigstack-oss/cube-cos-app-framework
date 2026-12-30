@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,8 +26,34 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 )
 
-func (h *Helper) saveContentToLocal(config []byte, filename string) error {
-	err := os.WriteFile(filename, config[2:], 0644)
+// kubeconfigPath is where appctl keeps the kubeconfig of the framework called name. Each
+// framework has its own: every client reads the file again, so a path the frameworks shared
+// would send the rest of one framework's setup to whichever wrote it last.
+func kubeconfigPath(path, name string) string {
+	if name == "" {
+		return path
+	}
+
+	return path + "-" + name
+}
+
+// saveKubeconfig writes a kubeconfig only root can read: it holds an admin token.
+func saveKubeconfig(config []byte, filename string) error {
+	// a new file, as writing over an old one would keep its mode
+	tmp, err := os.CreateTemp(filepath.Dir(filename), filepath.Base(filename)+".")
+	if err != nil {
+		log.Errorf("rancher: failed to write kube config to %s(%v)", filename, err)
+		return err
+	}
+
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(config[2:])
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filename)
+	}
 	if err != nil {
 		log.Errorf("rancher: failed to write kube config to %s(%v)", filename, err)
 		return err
@@ -34,6 +61,13 @@ func (h *Helper) saveContentToLocal(config []byte, filename string) error {
 
 	log.Infof("rancher: kube config save to %s", filename)
 	return nil
+}
+
+func (h *Helper) deleteKubeconfig() {
+	err := os.Remove(h.Spec.Kubernetes.Config)
+	if err != nil && !os.IsNotExist(err) {
+		log.Warnf("framework: failed to delete kube config %s(%v)", h.Spec.Kubernetes.Config, err)
+	}
 }
 
 func (h *Helper) createKubernetes(machinePool map[string]rancher.OpenstackMachineResponse) (*rancher.ClusterResponse, error) {

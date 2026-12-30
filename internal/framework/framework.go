@@ -185,6 +185,7 @@ func (h *Helper) initKubernetesConf() error {
 	h.initKubernetesMirrorRegistries()
 	if h.Spec.Framework.Name != "" {
 		h.Spec.Kubernetes.Name = h.Spec.Framework.Name
+		h.Spec.Kubernetes.Config = kubeconfigPath(h.Spec.Kubernetes.Config, h.Spec.Framework.Name)
 	}
 
 	return nil
@@ -416,7 +417,7 @@ func (h *Helper) CreateKubernetesResources() error {
 		return err
 	}
 
-	err = h.saveContentToLocal(config, h.Spec.Kubernetes.Config)
+	err = saveKubeconfig(config, h.Spec.Kubernetes.Config)
 	if err != nil {
 		return err
 	}
@@ -552,6 +553,7 @@ func (h *Helper) DeleteKubernetesResources() error {
 	err := h.deleteKubernetes(h.Spec.Framework.Name)
 	if err != nil {
 		if strings.Contains(err.Error(), "NotFound") {
+			h.deleteKubeconfig()
 			return nil
 		} else {
 			return err
@@ -570,6 +572,7 @@ func (h *Helper) DeleteKubernetesResources() error {
 		return err
 	}
 
+	h.deleteKubeconfig()
 	return nil
 }
 
@@ -584,7 +587,7 @@ func (h *Helper) connectFramework() error {
 		return err
 	}
 
-	err = h.saveContentToLocal(config, h.Spec.Kubernetes.Config)
+	err = saveKubeconfig(config, h.Spec.Kubernetes.Config)
 	if err != nil {
 		return err
 	}
