@@ -21,7 +21,6 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kubeErr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	sigyaml "sigs.k8s.io/yaml"
 )
@@ -154,7 +153,8 @@ func (h *Helper) genKubernetesSpec(machinePool map[string]rancher.OpenstackMachi
 					Mirrors: h.genRegistryMirrorLists(),
 				},
 				ChartValues: rancher.ChartValues{
-					Rke2Cilium: rancher.Rke2Cilium{},
+					Rke2Cilium:  rancher.Rke2Cilium{},
+					Rke2Traefik: h.genTraefikValues(),
 				},
 				MachinePools: []rancher.MachinePool{
 					{
@@ -569,6 +569,7 @@ func ownerJob(pod *corev1.Pod) string {
 
 func (h *Helper) applyIngressLoadBalancer() error {
 	h.Kubernetes.SetSvcClient("kube-system")
+	ingress := h.ingressController()
 	internalPolicy := corev1.ServiceInternalTrafficPolicyCluster
 	_, err := h.Kubernetes.CreateSvc(&corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -577,7 +578,7 @@ func (h *Helper) applyIngressLoadBalancer() error {
 		},
 		Spec: corev1.ServiceSpec{
 			Type: corev1.ServiceTypeLoadBalancer,
-			// Cluster, not Local: the ingress-nginx DaemonSet never runs on the
+			// Cluster, not Local: the ingress controller's DaemonSet never runs on the
 			// control-plane node (its taints), so Local blackholes any LB member
 			// on the master and confuses the CCM's floating-IP placement (the LB IP
 			// lands off the Octavia VIP). Cluster lets every node forward to an
@@ -586,7 +587,7 @@ func (h *Helper) applyIngressLoadBalancer() error {
 			InternalTrafficPolicy: &internalPolicy,
 			SessionAffinity:       corev1.ServiceAffinityNone,
 			Selector: map[string]string{
-				"app.kubernetes.io/name": "rke2-ingress-nginx",
+				"app.kubernetes.io/name": ingress.podName,
 			},
 			LoadBalancerIP: h.Spec.Framework.Networks.LoadBalancer.Ip,
 			Ports: []corev1.ServicePort{
@@ -594,13 +595,13 @@ func (h *Helper) applyIngressLoadBalancer() error {
 					Name:       "https",
 					Port:       443,
 					Protocol:   corev1.ProtocolTCP,
-					TargetPort: intstr.FromInt(443),
+					TargetPort: ingress.https,
 				},
 				{
 					Name:       "http",
 					Port:       80,
 					Protocol:   corev1.ProtocolTCP,
-					TargetPort: intstr.FromInt(80),
+					TargetPort: ingress.http,
 				},
 			},
 		},

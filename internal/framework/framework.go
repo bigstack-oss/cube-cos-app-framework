@@ -159,6 +159,10 @@ func (h *Helper) initOpenstackParams() error {
 		h.Spec.Openstack.Image.Name = h.Spec.Framework.Os.Image
 	}
 
+	if h.Spec.Framework.KubernetesVersion != "" {
+		h.Spec.Kubernetes.Version = h.Spec.Framework.KubernetesVersion
+	}
+
 	if h.Spec.Framework.Os.Flavor != "" {
 		h.Spec.Kubernetes.Master.Flavor.Name = h.Spec.Framework.Os.Flavor
 		h.Spec.Kubernetes.Worker.Flavor.Name = h.Spec.Framework.Os.Flavor

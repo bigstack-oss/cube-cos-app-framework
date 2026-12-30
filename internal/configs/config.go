@@ -30,7 +30,7 @@ var (
 		Kubernetes: Kubernetes{
 			Name:    "app-framework",
 			Config:  "/opt/appfw/kubeconfig",
-			Version: "v1.32.4+rke2r1",
+			Version: "v1.37.3+rke2r1",
 			Cloud:   Cloud{Provider: "openstack"},
 			Network: Network{Cni: "cilium"},
 			Master: Machine{
@@ -350,7 +350,7 @@ var (
 				User: "ubuntu",
 				Port: 22,
 			},
-			Image: Image{Name: "rancher-cluster-image-rke2-v1.32.4"},
+			Image: Image{Name: "rancher-cluster-image-rke2-v1.37.3"},
 		},
 	}
 )
