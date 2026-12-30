@@ -57,7 +57,7 @@ func (h *Helper) genMasterMachineSpec() *rancher.OpenstackMachine {
 		SshUser:        h.Spec.Openstack.SSH.User,
 		TenantId:       h.Spec.Openstack.Project.ID,
 		UserId:         h.Spec.Openstack.User.ID,
-		UserDataFile:   h.genLocalDnsRecord(),
+		UserDataFile:   h.genNodeUserData(),
 	}
 }
 
@@ -92,7 +92,7 @@ func (h *Helper) genWorkerMachineSpec() *rancher.OpenstackMachine {
 		SshUser:        h.Spec.Openstack.SSH.User,
 		TenantId:       h.Spec.Openstack.Project.ID,
 		UserId:         h.Spec.Openstack.User.ID,
-		UserDataFile:   h.genLocalDnsRecord(),
+		UserDataFile:   h.genNodeUserData(),
 	}
 }
 
@@ -115,15 +115,23 @@ func (h *Helper) genCommaSplitSecurityGroups() string {
 	return secGroups[:len(secGroups)-1]
 }
 
-func (h *Helper) genLocalDnsRecord() string {
-	etcHostRecord := `#cloud-config
+// genNodeUserData is what cloud-init does on a node before RKE2 is installed: it adds the DNS
+// record of the framework's registry and raises the inotify limits. Ubuntu lets a user have 128
+// inotify instances; when root's run out, containerd starts without its CRI plugin and the node
+// stays NotReady.
+func (h *Helper) genNodeUserData() string {
+	userData := `#cloud-config
 runcmd:
 - |
   grep -q "%s" /etc/hosts || \
   echo "%s %s" >> /etc/hosts
+- |
+  echo "fs.inotify.max_user_instances = 8192" > /etc/sysctl.d/99-inotify.conf
+  echo "fs.inotify.max_user_watches = 524288" >> /etc/sysctl.d/99-inotify.conf
+  sysctl -p /etc/sysctl.d/99-inotify.conf
 `
 
-	return fmt.Sprintf(etcHostRecord,
+	return fmt.Sprintf(userData,
 		h.Spec.Framework.Networks.LoadBalancer.Ip,
 		h.Spec.Framework.Networks.LoadBalancer.Ip,
 		h.Spec.Framework.Name+"."+h.getInternalRegistryDomainName(),
