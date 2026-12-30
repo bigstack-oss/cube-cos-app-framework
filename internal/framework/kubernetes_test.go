@@ -13,6 +13,16 @@ func TestIsPodReady(t *testing.T) {
 	ready := []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	completed := map[string]bool{"cattle-system/apply-system-agent-upgrader": true}
 	none := map[string]bool{}
+	helmOperation := func(namespace string, helm corev1.ContainerState) corev1.Pod {
+		return corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "helm-operation-jhp4c"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "helm", State: helm},
+				{Name: "proxy", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+			}},
+		}
+	}
+	ended := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 123}}
 
 	tests := []struct {
 		name string
@@ -27,6 +37,9 @@ func TestIsPodReady(t *testing.T) {
 		{"failed pod of a completed job", corev1.Pod{ObjectMeta: jobPod, Status: corev1.PodStatus{Phase: corev1.PodFailed}}, completed, true},
 		{"failed pod of a failed or running job", corev1.Pod{ObjectMeta: jobPod, Status: corev1.PodStatus{Phase: corev1.PodFailed}}, none, false},
 		{"failed pod of a same-named job elsewhere", corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", OwnerReferences: jobPod.OwnerReferences}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}, completed, false},
+		{"helm operation that ended, proxy still running", helmOperation("cattle-system", ended), none, true},
+		{"helm operation still going", helmOperation("cattle-system", corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}), none, false},
+		{"same-named pod elsewhere", helmOperation("default", ended), none, false},
 		{"failed bare pod", corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed}}, completed, false},
 	}
 

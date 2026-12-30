@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,13 +21,38 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kubeErr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	sigyaml "sigs.k8s.io/yaml"
 )
 
-func (h *Helper) saveContentToLocal(config []byte, filename string) error {
-	err := os.WriteFile(filename, config[2:], 0644)
+// kubeconfigPath is where appctl keeps the kubeconfig of the framework called name. Each
+// framework has its own: every client reads the file again, so a path the frameworks shared
+// would send the rest of one framework's setup to whichever wrote it last.
+func kubeconfigPath(path, name string) string {
+	if name == "" {
+		return path
+	}
+
+	return path + "-" + name
+}
+
+// saveKubeconfig writes a kubeconfig only root can read: it holds an admin token.
+func saveKubeconfig(config []byte, filename string) error {
+	// a new file, as writing over an old one would keep its mode
+	tmp, err := os.CreateTemp(filepath.Dir(filename), filepath.Base(filename)+".")
+	if err != nil {
+		log.Errorf("rancher: failed to write kube config to %s(%v)", filename, err)
+		return err
+	}
+
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(config[2:])
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filename)
+	}
 	if err != nil {
 		log.Errorf("rancher: failed to write kube config to %s(%v)", filename, err)
 		return err
@@ -34,6 +60,13 @@ func (h *Helper) saveContentToLocal(config []byte, filename string) error {
 
 	log.Infof("rancher: kube config save to %s", filename)
 	return nil
+}
+
+func (h *Helper) deleteKubeconfig() {
+	err := os.Remove(h.Spec.Kubernetes.Config)
+	if err != nil && !os.IsNotExist(err) {
+		log.Warnf("framework: failed to delete kube config %s(%v)", h.Spec.Kubernetes.Config, err)
+	}
 }
 
 func (h *Helper) createKubernetes(machinePool map[string]rancher.OpenstackMachineResponse) (*rancher.ClusterResponse, error) {
@@ -120,7 +153,8 @@ func (h *Helper) genKubernetesSpec(machinePool map[string]rancher.OpenstackMachi
 					Mirrors: h.genRegistryMirrorLists(),
 				},
 				ChartValues: rancher.ChartValues{
-					Rke2Cilium: rancher.Rke2Cilium{},
+					Rke2Cilium:  rancher.Rke2Cilium{},
+					Rke2Traefik: h.genTraefikValues(),
 				},
 				MachinePools: []rancher.MachinePool{
 					{
@@ -490,11 +524,33 @@ func isPodReady(pod *corev1.Pod, completedJobs map[string]bool) bool {
 		return true
 	}
 
+	if isEndedHelmOperation(pod) {
+		return true
+	}
+
 	if pod.Status.Phase == corev1.PodRunning {
 		for _, condition := range pod.Status.Conditions {
 			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
 				return true
 			}
+		}
+	}
+
+	return false
+}
+
+// isEndedHelmOperation tells whether pod ran one of Rancher's Helm commands that has ended.
+// Rancher stops the pod's kubectl proxy only after a command that succeeded, so the pod of a
+// failed one stays Running and never gets ready. Rancher retries the command in a new pod, and
+// what it installs has pods of its own to wait for.
+func isEndedHelmOperation(pod *corev1.Pod) bool {
+	if pod.Namespace != "cattle-system" || !strings.HasPrefix(pod.Name, "helm-operation-") {
+		return false
+	}
+
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.Name == "helm" {
+			return container.State.Terminated != nil
 		}
 	}
 
@@ -513,6 +569,7 @@ func ownerJob(pod *corev1.Pod) string {
 
 func (h *Helper) applyIngressLoadBalancer() error {
 	h.Kubernetes.SetSvcClient("kube-system")
+	ingress := h.ingressController()
 	internalPolicy := corev1.ServiceInternalTrafficPolicyCluster
 	_, err := h.Kubernetes.CreateSvc(&corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -521,7 +578,7 @@ func (h *Helper) applyIngressLoadBalancer() error {
 		},
 		Spec: corev1.ServiceSpec{
 			Type: corev1.ServiceTypeLoadBalancer,
-			// Cluster, not Local: the ingress-nginx DaemonSet never runs on the
+			// Cluster, not Local: the ingress controller's DaemonSet never runs on the
 			// control-plane node (its taints), so Local blackholes any LB member
 			// on the master and confuses the CCM's floating-IP placement (the LB IP
 			// lands off the Octavia VIP). Cluster lets every node forward to an
@@ -530,7 +587,7 @@ func (h *Helper) applyIngressLoadBalancer() error {
 			InternalTrafficPolicy: &internalPolicy,
 			SessionAffinity:       corev1.ServiceAffinityNone,
 			Selector: map[string]string{
-				"app.kubernetes.io/name": "rke2-ingress-nginx",
+				"app.kubernetes.io/name": ingress.podName,
 			},
 			LoadBalancerIP: h.Spec.Framework.Networks.LoadBalancer.Ip,
 			Ports: []corev1.ServicePort{
@@ -538,13 +595,13 @@ func (h *Helper) applyIngressLoadBalancer() error {
 					Name:       "https",
 					Port:       443,
 					Protocol:   corev1.ProtocolTCP,
-					TargetPort: intstr.FromInt(443),
+					TargetPort: ingress.https,
 				},
 				{
 					Name:       "http",
 					Port:       80,
 					Protocol:   corev1.ProtocolTCP,
-					TargetPort: intstr.FromInt(80),
+					TargetPort: ingress.http,
 				},
 			},
 		},

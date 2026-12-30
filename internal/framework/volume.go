@@ -6,7 +6,8 @@ import (
 )
 
 func (h *Helper) deleteVolumes() error {
-	opts := volumes.ListOpts{TenantID: h.Spec.Openstack.Project.ID}
+	// without AllTenants, cinder ignores TenantID and lists the admin project's volumes
+	opts := volumes.ListOpts{AllTenants: true, TenantID: h.Spec.Openstack.Project.ID}
 	volumes, err := h.Openstack.ListVolumes(opts)
 	if err != nil {
 		log.Errorf("openstack: failed to list openstack volumes(%v)", err)

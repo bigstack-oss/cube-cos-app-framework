@@ -6,7 +6,8 @@ import (
 )
 
 func (h *Helper) deleteShares() error {
-	opts := shares.ListOpts{ProjectID: h.Spec.Openstack.Project.ID}
+	// without AllTenants, manila ignores ProjectID and lists the admin project's shares
+	opts := shares.ListOpts{AllTenants: true, ProjectID: h.Spec.Openstack.Project.ID}
 	list, err := h.Openstack.ListShares(opts)
 	if err != nil {
 		log.Errorf("openstack: failed to list openstack shares(%v)", err)
